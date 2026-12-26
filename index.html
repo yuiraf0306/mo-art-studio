@@ -3,7 +3,6 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <meta name="theme-color" content="#240078">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="mobile-web-app-capable" content="yes">
@@ -35,6 +34,7 @@
             width: 100%;
             height: 100%;
             min-height: 100vh;
+            min-height: 100lvh;
             min-height: -webkit-fill-available;
             margin: 0;
             padding: 0;
@@ -544,28 +544,146 @@
         };
 
         // ==========================================
-        // Instagram 風格蒙版裁切模式 (點擊中間輪換：方形/長方形/愛心/圓形 + 兩指縮放)
+        // Instagram 風格蒙版裁切模式 (點擊中間輪換：方形/長方形/愛心/圓形 + iOS 原生兩指縮放)
         // ==========================================
         const CropModeOverlay = ({ sticker, onSave, onCancel }) => {
             const [crop, setCrop] = useState({ x: sticker?.cropX || 0, y: sticker?.cropY || 0 });
             const [scale, setScale] = useState(sticker?.cropScale || 1);
             const [shape, setShape] = useState(sticker?.shape || 'square');
 
-            const pointersRef = useRef(new Map());
-            const dragStartRef = useRef(null);
-            const pinchStartRef = useRef(null);
-            const movedRef = useRef(false);
-            const pinchedRef = useRef(false);
+            const cropAreaRef = useRef(null);
+            const cropRef = useRef(crop);
+            const scaleRef = useRef(scale);
+            const shapeRef = useRef(shape);
+            cropRef.current = crop;
+            scaleRef.current = scale;
+            shapeRef.current = shape;
+
+            const mouseDragRef = useRef(null);
+            const mouseMovedRef = useRef(false);
+
+            const clampScale = (val) => Math.min(4, Math.max(0.5, val));
+
+            const cycleShape = () => {
+                const idx = CROP_SHAPES.findIndex(s => s.id === shapeRef.current);
+                const next = CROP_SHAPES[(idx + 1) % CROP_SHAPES.length];
+                setShape(next.id);
+            };
+
+            // 使用非 passive 原生 Touch 事件，確保 iPhone / Safari 兩指縮放不會被系統攔截
+            useEffect(() => {
+                const el = cropAreaRef.current;
+                if (!el) return;
+
+                let mode = null; // 'drag' | 'pinch'
+                let startX = 0, startY = 0, startCx = 0, startCy = 0;
+                let startDist = 1, startScale = 1, startMidX = 0, startMidY = 0;
+                let hasMoved = false;
+                let hasPinched = false;
+
+                const getTouchMetrics = (t1, t2) => ({
+                    dist: Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY) || 1,
+                    midX: (t1.clientX + t2.clientX) / 2,
+                    midY: (t1.clientY + t2.clientY) / 2
+                });
+
+                const onTouchStart = (e) => {
+                    e.preventDefault();
+                    if (e.touches.length === 1) {
+                        mode = 'drag';
+                        startX = e.touches[0].clientX;
+                        startY = e.touches[0].clientY;
+                        startCx = cropRef.current.x;
+                        startCy = cropRef.current.y;
+                        hasMoved = false;
+                        hasPinched = false;
+                    } else if (e.touches.length >= 2) {
+                        mode = 'pinch';
+                        const m = getTouchMetrics(e.touches[0], e.touches[1]);
+                        startDist = m.dist;
+                        startMidX = m.midX;
+                        startMidY = m.midY;
+                        startScale = scaleRef.current;
+                        startCx = cropRef.current.x;
+                        startCy = cropRef.current.y;
+                        hasPinched = true;
+                        hasMoved = true;
+                    }
+                };
+
+                const onTouchMove = (e) => {
+                    e.preventDefault();
+                    if (e.touches.length >= 2) {
+                        if (mode !== 'pinch') {
+                            mode = 'pinch';
+                            const m0 = getTouchMetrics(e.touches[0], e.touches[1]);
+                            startDist = m0.dist;
+                            startMidX = m0.midX;
+                            startMidY = m0.midY;
+                            startScale = scaleRef.current;
+                            startCx = cropRef.current.x;
+                            startCy = cropRef.current.y;
+                            hasPinched = true;
+                            hasMoved = true;
+                        }
+                        const m = getTouchMetrics(e.touches[0], e.touches[1]);
+                        const nextScale = clampScale(startScale * (m.dist / startDist));
+                        setScale(nextScale);
+                        setCrop({
+                            x: startCx + (m.midX - startMidX),
+                            y: startCy + (m.midY - startMidY)
+                        });
+                    } else if (e.touches.length === 1 && mode === 'drag') {
+                        const dx = e.touches[0].clientX - startX;
+                        const dy = e.touches[0].clientY - startY;
+                        if (Math.abs(dx) > 6 || Math.abs(dy) > 6) hasMoved = true;
+                        if (hasMoved) {
+                            setCrop({ x: startCx + dx, y: startCy + dy });
+                        }
+                    }
+                };
+
+                const onTouchEnd = (e) => {
+                    e.preventDefault();
+                    if (e.touches.length === 1) {
+                        // 兩指放開一指後平滑銜接單指拖曳
+                        mode = 'drag';
+                        startX = e.touches[0].clientX;
+                        startY = e.touches[0].clientY;
+                        startCx = cropRef.current.x;
+                        startCy = cropRef.current.y;
+                    } else if (e.touches.length === 0) {
+                        if (!hasMoved && !hasPinched) {
+                            cycleShape();
+                        }
+                        mode = null;
+                        hasMoved = false;
+                        hasPinched = false;
+                    }
+                };
+
+                const preventGesture = (e) => e.preventDefault();
+
+                el.addEventListener('touchstart', onTouchStart, { passive: false });
+                el.addEventListener('touchmove', onTouchMove, { passive: false });
+                el.addEventListener('touchend', onTouchEnd, { passive: false });
+                el.addEventListener('touchcancel', onTouchEnd, { passive: false });
+                el.addEventListener('gesturestart', preventGesture, { passive: false });
+                el.addEventListener('gesturechange', preventGesture, { passive: false });
+
+                return () => {
+                    el.removeEventListener('touchstart', onTouchStart);
+                    el.removeEventListener('touchmove', onTouchMove);
+                    el.removeEventListener('touchend', onTouchEnd);
+                    el.removeEventListener('touchcancel', onTouchEnd);
+                    el.removeEventListener('gesturestart', preventGesture);
+                    el.removeEventListener('gesturechange', preventGesture);
+                };
+            }, []);
 
             if (!sticker) return null;
 
             const currentShapeObj = CROP_SHAPES.find(s => s.id === shape) || CROP_SHAPES[0];
-
-            const cycleShape = () => {
-                const idx = CROP_SHAPES.findIndex(s => s.id === shape);
-                const next = CROP_SHAPES[(idx + 1) % CROP_SHAPES.length];
-                setShape(next.id);
-            };
 
             const getFrameDimensions = (sh) => {
                 if (sh === 'rect') return { width: 210, height: 280 };
@@ -575,88 +693,28 @@
             const frameDim = getFrameDimensions(shape);
             const maskStyle = getShapeMaskStyle(shape);
 
-            const clampScale = (val) => Math.min(4, Math.max(0.5, val));
-
-            const getPinchMetrics = (map) => {
-                const pts = Array.from(map.values());
-                const dx = pts[1].x - pts[0].x;
-                const dy = pts[1].y - pts[0].y;
-                return {
-                    dist: Math.hypot(dx, dy),
-                    midX: (pts[0].x + pts[1].x) / 2,
-                    midY: (pts[0].y + pts[1].y) / 2
-                };
+            // 電腦版滑鼠操作
+            const handleMouseDown = (e) => {
+                mouseDragRef.current = { x: e.clientX, y: e.clientY, cx: crop.x, cy: crop.y };
+                mouseMovedRef.current = false;
             };
 
-            const handlePointerDown = (e) => {
-                e.currentTarget.setPointerCapture(e.pointerId);
-                pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-                if (pointersRef.current.size === 1) {
-                    dragStartRef.current = { x: e.clientX, y: e.clientY, cx: crop.x, cy: crop.y };
-                    movedRef.current = false;
-                    pinchedRef.current = false;
-                    pinchStartRef.current = null;
-                } else if (pointersRef.current.size === 2) {
-                    const metrics = getPinchMetrics(pointersRef.current);
-                    pinchStartRef.current = {
-                        dist: metrics.dist || 1,
-                        midX: metrics.midX,
-                        midY: metrics.midY,
-                        startScale: scale,
-                        cx: crop.x,
-                        cy: crop.y
-                    };
-                    pinchedRef.current = true;
-                    movedRef.current = true;
-                    dragStartRef.current = null;
+            const handleMouseMove = (e) => {
+                if (!mouseDragRef.current) return;
+                const dx = e.clientX - mouseDragRef.current.x;
+                const dy = e.clientY - mouseDragRef.current.y;
+                if (Math.abs(dx) > 6 || Math.abs(dy) > 6) mouseMovedRef.current = true;
+                if (mouseMovedRef.current) {
+                    setCrop({ x: mouseDragRef.current.cx + dx, y: mouseDragRef.current.cy + dy });
                 }
             };
 
-            const handlePointerMove = (e) => {
-                if (!pointersRef.current.has(e.pointerId)) return;
-                pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-                if (pointersRef.current.size === 2 && pinchStartRef.current) {
-                    const metrics = getPinchMetrics(pointersRef.current);
-                    const ratio = metrics.dist / pinchStartRef.current.dist;
-                    setScale(clampScale(pinchStartRef.current.startScale * ratio));
-                    setCrop({
-                        x: pinchStartRef.current.cx + (metrics.midX - pinchStartRef.current.midX),
-                        y: pinchStartRef.current.cy + (metrics.midY - pinchStartRef.current.midY)
-                    });
-                } else if (pointersRef.current.size === 1 && dragStartRef.current) {
-                    const dx = e.clientX - dragStartRef.current.x;
-                    const dy = e.clientY - dragStartRef.current.y;
-                    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
-                        movedRef.current = true;
-                    }
-                    if (movedRef.current) {
-                        setCrop({ x: dragStartRef.current.cx + dx, y: dragStartRef.current.cy + dy });
-                    }
-                }
-            };
-
-            const handlePointerUp = (e) => {
-                try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
-                pointersRef.current.delete(e.pointerId);
-
-                if (pointersRef.current.size === 1) {
-                    // 兩指放開一指後，平滑銜接單指拖曳
-                    const remaining = Array.from(pointersRef.current.values())[0];
-                    dragStartRef.current = { x: remaining.x, y: remaining.y, cx: crop.x, cy: crop.y };
-                    pinchStartRef.current = null;
-                } else if (pointersRef.current.size === 0) {
-                    const wasInteraction = movedRef.current || pinchedRef.current;
-                    dragStartRef.current = null;
-                    pinchStartRef.current = null;
-                    movedRef.current = false;
-                    pinchedRef.current = false;
-                    // 短按中間區域：像 Instagram 貼紙一樣輪換蒙版形狀
-                    if (!wasInteraction) {
-                        cycleShape();
-                    }
-                }
+            const handleMouseUp = () => {
+                if (!mouseDragRef.current) return;
+                const wasDrag = mouseMovedRef.current;
+                mouseDragRef.current = null;
+                mouseMovedRef.current = false;
+                if (!wasDrag) cycleShape();
             };
 
             const handleWheel = (e) => {
@@ -679,7 +737,7 @@
             };
 
             return (
-                <div className="fixed inset-0 z-[250] bg-black/92 flex flex-col items-center justify-center backdrop-blur-md px-6">
+                <div className="fixed inset-0 z-[250] min-h-[100lvh] bg-black/92 flex flex-col items-center justify-center backdrop-blur-md px-6">
                     <div className="flex flex-col items-center gap-2 mb-6 text-center">
                         <span className="px-4 py-1 rounded-full bg-purple-600/30 border border-purple-400/50 text-purple-200 text-xs font-black tracking-widest">
                             目前形狀：{currentShapeObj.label}（{Math.round(scale * 100)}%）
@@ -691,12 +749,13 @@
 
                     {/* 裁切蒙版區域 */}
                     <div
+                        ref={cropAreaRef}
                         className="relative touch-none cursor-move transition-all duration-300 flex items-center justify-center select-none"
                         style={{ width: frameDim.width, height: frameDim.height }}
-                        onPointerDown={handlePointerDown}
-                        onPointerMove={handlePointerMove}
-                        onPointerUp={handlePointerUp}
-                        onPointerCancel={handlePointerUp}
+                        onMouseDown={handleMouseDown}
+                        onMouseMove={handleMouseMove}
+                        onMouseUp={handleMouseUp}
+                        onMouseLeave={handleMouseUp}
                         onWheel={handleWheel}
                     >
                         <div
@@ -746,7 +805,7 @@
                         ))}
                     </div>
 
-                    {/* 縮放微調拉桿 (輔助電腦版與精細調整) */}
+                    {/* 縮放微調拉桿 */}
                     <div className="flex items-center gap-3 mt-4 w-56">
                         <span className="text-[10px] text-white/40 font-bold">縮小</span>
                         <input
@@ -762,7 +821,7 @@
                     </div>
 
                     {/* 確認 / 取消按鈕 */}
-                    <div className="fixed bottom-10 safe-bottom flex gap-6 z-[260]">
+                    <div className="fixed flex gap-6 z-[260]" style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 2rem)' }}>
                         <button onClick={onCancel} className="px-8 py-3 rounded-full bg-slate-800 text-slate-300 font-bold tracking-widest text-sm hover:bg-slate-700 transition-colors">
                             取消
                         </button>
@@ -843,24 +902,34 @@
             };
 
             const viewContent = (
-                <div className="fixed inset-0 z-[150] kraft-paper-bg overflow-hidden shadow-2xl flex justify-center">
+                <div className="fixed inset-0 z-[150] min-h-[100lvh] kraft-paper-bg overflow-hidden shadow-2xl flex justify-center">
                     <div className="relative w-full max-w-md h-full overflow-hidden">
-                        {/* 返回按鈕 */}
+                        {/* 返回按鈕 (使用 calc 避開劉海，避免 padding 撐歪圓形) */}
                         <button
                             onClick={onClose}
-                            className="absolute top-6 left-6 safe-top w-10 h-10 rounded-full bg-[#3e2723]/15 backdrop-blur-sm flex items-center justify-center text-[#3e2723] hover:bg-[#3e2723]/25 transition-colors z-50"
+                            style={{ top: 'calc(env(safe-area-inset-top, 0px) + 1rem)' }}
+                            className="absolute left-5 w-10 h-10 rounded-full bg-[#3e2723]/15 backdrop-blur-sm flex items-center justify-center text-[#3e2723] hover:bg-[#3e2723]/25 transition-colors z-50"
                         >
                             <ArrowLeft size={20}/>
                         </button>
 
                         {/* 日期與 Emoji */}
-                        <div className="absolute top-6 right-6 safe-top flex flex-col items-end z-40 pointer-events-none">
+                        <div
+                            style={{ top: 'calc(env(safe-area-inset-top, 0px) + 1rem)' }}
+                            className="absolute right-6 flex flex-col items-end z-40 pointer-events-none"
+                        >
                             <div className="text-3xl font-serif font-black text-[#3e2723]/80 tracking-widest">{activeMoodDate.replace(/-/g, '.')}</div>
                             <div className="text-5xl mt-1 drop-shadow-md">{emoji}</div>
                         </div>
 
                         {/* 文字內容區塊 */}
-                        <div className="absolute top-28 left-6 right-6 bottom-28 overflow-y-auto custom-scrollbar z-20">
+                        <div
+                            style={{
+                                top: 'calc(env(safe-area-inset-top, 0px) + 5.5rem)',
+                                bottom: 'calc(env(safe-area-inset-bottom, 0px) + 6.5rem)'
+                            }}
+                            className="absolute left-6 right-6 overflow-y-auto custom-scrollbar z-20"
+                        >
                             <p className="text-[#3e2723] font-bold leading-loose text-base whitespace-pre-wrap px-2 drop-shadow-[0_1px_1px_rgba(255,255,255,0.45)]">
                                 {text || "這裡還空空如也，點擊右下角海螺寫下今天的心情吧..."}
                             </p>
@@ -880,26 +949,31 @@
                             ))}
                         </div>
 
-                        {/* 左下角 - 解鎖/鎖定相片排版 */}
+                        {/* 左下角 - 解鎖/鎖定相片排版 (圖示正中央對齊) */}
                         <button
                             onClick={() => setIsLocked(!isLocked)}
                             title={isLocked ? '解鎖相片排版' : '鎖定相片'}
-                            className={`absolute bottom-8 left-6 safe-bottom w-12 h-12 rounded-full flex items-center justify-center backdrop-blur-md transition-all z-50 shadow-lg ${isLocked ? 'bg-[#3e2723]/15 text-[#3e2723] hover:bg-[#3e2723]/25' : 'bg-purple-600/90 text-white ring-2 ring-purple-300 ring-offset-2 ring-offset-[#d7b586]'}`}
+                            style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 1.5rem)' }}
+                            className={`absolute left-6 w-12 h-12 rounded-full flex items-center justify-center backdrop-blur-md transition-all z-50 shadow-lg ${isLocked ? 'bg-[#3e2723]/15 text-[#3e2723] hover:bg-[#3e2723]/25' : 'bg-purple-600/90 text-white ring-2 ring-purple-300 ring-offset-2 ring-offset-[#d7b586]'}`}
                         >
                             {isLocked ? <Lock size={20}/> : <Unlock size={20}/>}
                         </button>
 
                         {/* 解鎖提示 */}
                         {!isLocked && (
-                            <div className="absolute bottom-10 left-20 safe-bottom text-[11px] font-bold text-[#3e2723] bg-white/55 backdrop-blur-sm px-3 py-1.5 rounded-full shadow-sm z-50 pointer-events-none">
+                            <div
+                                style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 2rem)' }}
+                                className="absolute left-20 text-[11px] font-bold text-[#3e2723] bg-white/60 backdrop-blur-sm px-3 py-1.5 rounded-full shadow-sm z-50 pointer-events-none"
+                            >
                                 長按拖曳・拉角縮放・點一下裁切
                             </div>
                         )}
 
-                        {/* 右下角 - 編輯懸浮按鈕 (海螺) */}
+                        {/* 右下角 - 編輯懸浮按鈕 (海螺，圖示正中央對齊) */}
                         <button
                             onClick={() => setIsEditing(true)}
-                            className="absolute bottom-8 right-6 safe-bottom w-14 h-14 rounded-full bg-gradient-to-br from-[#5d4037] to-[#3e2723] flex items-center justify-center text-[#f3d9b1] shadow-[0_8px_24px_rgba(62,39,35,0.5)] hover:scale-105 active:scale-95 transition-all z-50 border border-[#f3d9b1]/30"
+                            style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 1.25rem)' }}
+                            className="absolute right-6 w-14 h-14 rounded-full bg-gradient-to-br from-[#5d4037] to-[#3e2723] flex items-center justify-center text-[#f3d9b1] shadow-[0_8px_24px_rgba(62,39,35,0.5)] hover:scale-105 active:scale-95 transition-all z-50 border border-[#f3d9b1]/30"
                         >
                             <ShellIcon size={26}/>
                         </button>
@@ -2500,7 +2574,7 @@
             }, []);
 
             return (
-                <div id="rafayel-app-frame" className="fixed inset-0 w-full bg-gradient-to-br from-[#240078] to-[#C4529E] flex justify-center items-stretch font-sans overflow-hidden text-slate-200 selection:bg-purple-500/30">
+                <div id="rafayel-app-frame" className="fixed inset-0 w-full min-h-[100lvh] bg-gradient-to-br from-[#240078] to-[#C4529E] flex justify-center items-stretch font-sans overflow-hidden text-slate-200 selection:bg-purple-500/30">
                     {/* 全域 SVG 愛心裁切蒙版定義 */}
                     <svg width="0" height="0" className="absolute pointer-events-none" aria-hidden="true">
                         <defs>
