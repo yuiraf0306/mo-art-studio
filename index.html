@@ -33,8 +33,7 @@
 
         html {
             width: 100%;
-            height: 100%;
-            min-height: 100%;
+            height: var(--app-h, 100%);
             margin: 0;
             padding: 0;
             background-color: #1a0648;
@@ -45,7 +44,7 @@
 
         body, #root {
             width: 100%;
-            height: 100%;
+            height: var(--app-h, 100%);
             margin: 0;
             padding: 0;
             background: transparent;
@@ -54,12 +53,16 @@
         }
 
         .ios-fullbleed {
-            position: fixed;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: calc(-1 * env(safe-area-inset-bottom, 0px));
-            padding-bottom: env(safe-area-inset-bottom, 0px);
+            position: relative;
+            width: 100%;
+            height: 100%;
+        }
+
+        .ios-overlay-full {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
         }
 
         * {
@@ -755,7 +758,7 @@
             };
 
             return (
-                <div className="ios-fullbleed z-[250] bg-black/92 flex flex-col items-center justify-center backdrop-blur-md px-6">
+                <div className="ios-overlay-full z-[250] bg-black/92 flex flex-col items-center justify-center backdrop-blur-md px-6">
                     <div className="flex flex-col items-center gap-2 mb-6 text-center">
                         <span className="px-4 py-1 rounded-full bg-purple-600/30 border border-purple-400/50 text-purple-200 text-xs font-black tracking-widest">
                             目前形狀：{currentShapeObj.label}（{Math.round(scale * 100)}%）
@@ -839,7 +842,7 @@
                     </div>
 
                     {/* 確認 / 取消按鈕 */}
-                    <div className="fixed flex gap-6 z-[260]" style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 2rem)' }}>
+                    <div className="absolute flex gap-6 z-[260]" style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 2rem)' }}>
                         <button onClick={onCancel} className="px-8 py-3 rounded-full bg-slate-800 text-slate-300 font-bold tracking-widest text-sm hover:bg-slate-700 transition-colors">
                             取消
                         </button>
@@ -920,7 +923,7 @@
             };
 
             const viewContent = (
-                <div className="ios-fullbleed z-[150] kraft-paper-bg overflow-hidden shadow-2xl flex justify-center">
+                <div className="ios-overlay-full z-[150] kraft-paper-bg overflow-hidden shadow-2xl flex justify-center">
                     <div className="relative w-full max-w-md h-full overflow-hidden">
                         {/* 返回按鈕 (使用 calc 避開劉海，避免 padding 撐歪圓形) */}
                         <button
@@ -2589,6 +2592,22 @@
 
             useEffect(() => {
                 setAppFrame(document.getElementById('rafayel-app-frame'));
+
+                const syncAppHeight = () => {
+                    const isStandalone = window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+                    if (isStandalone && window.screen && window.screen.height > window.innerHeight) {
+                        document.documentElement.style.setProperty('--app-h', `${window.screen.height}px`);
+                    } else {
+                        document.documentElement.style.setProperty('--app-h', '100%');
+                    }
+                };
+                syncAppHeight();
+                window.addEventListener('resize', syncAppHeight);
+                window.addEventListener('orientationchange', syncAppHeight);
+                return () => {
+                    window.removeEventListener('resize', syncAppHeight);
+                    window.removeEventListener('orientationchange', syncAppHeight);
+                };
             }, []);
 
             return (
