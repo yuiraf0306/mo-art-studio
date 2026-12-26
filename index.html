@@ -34,12 +34,12 @@
         html, body, #root {
             width: 100%;
             height: 100%;
-            height: 100dvh;
+            min-height: 100vh;
+            min-height: -webkit-fill-available;
             margin: 0;
             padding: 0;
             overflow: hidden;
-            background: linear-gradient(135deg, #240078 0%, #C4529E 100%);
-            background-color: #240078;
+            background: linear-gradient(135deg, #240078 0%, #C4529E 100%) fixed;
             overscroll-behavior: none;
             -webkit-tap-highlight-color: transparent;
         }
@@ -499,9 +499,9 @@
                             src={sticker.url}
                             alt="diary-sticker"
                             draggable={false}
-                            className="w-full h-full object-cover origin-top-left pointer-events-none select-none"
+                            className="w-full h-full object-cover origin-center pointer-events-none select-none"
                             style={{
-                                transform: `translate(${sticker.cropX || 0}px, ${sticker.cropY || 0}px)`
+                                transform: `translate(${sticker.cropX || 0}px, ${sticker.cropY || 0}px) scale(${sticker.cropScale || 1})`
                             }}
                         />
                     </div>
@@ -544,13 +544,18 @@
         };
 
         // ==========================================
-        // Instagram 風格蒙版裁切模式 (點擊中間輪換：方形/長方形/愛心/圓形)
+        // Instagram 風格蒙版裁切模式 (點擊中間輪換：方形/長方形/愛心/圓形 + 兩指縮放)
         // ==========================================
         const CropModeOverlay = ({ sticker, onSave, onCancel }) => {
             const [crop, setCrop] = useState({ x: sticker?.cropX || 0, y: sticker?.cropY || 0 });
+            const [scale, setScale] = useState(sticker?.cropScale || 1);
             const [shape, setShape] = useState(sticker?.shape || 'square');
-            const startPos = useRef(null);
+
+            const pointersRef = useRef(new Map());
+            const dragStartRef = useRef(null);
+            const pinchStartRef = useRef(null);
             const movedRef = useRef(false);
+            const pinchedRef = useRef(false);
 
             if (!sticker) return null;
 
@@ -570,34 +575,94 @@
             const frameDim = getFrameDimensions(shape);
             const maskStyle = getShapeMaskStyle(shape);
 
+            const clampScale = (val) => Math.min(4, Math.max(0.5, val));
+
+            const getPinchMetrics = (map) => {
+                const pts = Array.from(map.values());
+                const dx = pts[1].x - pts[0].x;
+                const dy = pts[1].y - pts[0].y;
+                return {
+                    dist: Math.hypot(dx, dy),
+                    midX: (pts[0].x + pts[1].x) / 2,
+                    midY: (pts[0].y + pts[1].y) / 2
+                };
+            };
+
             const handlePointerDown = (e) => {
                 e.currentTarget.setPointerCapture(e.pointerId);
-                startPos.current = { x: e.clientX, y: e.clientY, cx: crop.x, cy: crop.y };
-                movedRef.current = false;
+                pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+                if (pointersRef.current.size === 1) {
+                    dragStartRef.current = { x: e.clientX, y: e.clientY, cx: crop.x, cy: crop.y };
+                    movedRef.current = false;
+                    pinchedRef.current = false;
+                    pinchStartRef.current = null;
+                } else if (pointersRef.current.size === 2) {
+                    const metrics = getPinchMetrics(pointersRef.current);
+                    pinchStartRef.current = {
+                        dist: metrics.dist || 1,
+                        midX: metrics.midX,
+                        midY: metrics.midY,
+                        startScale: scale,
+                        cx: crop.x,
+                        cy: crop.y
+                    };
+                    pinchedRef.current = true;
+                    movedRef.current = true;
+                    dragStartRef.current = null;
+                }
             };
 
             const handlePointerMove = (e) => {
-                if (!startPos.current) return;
-                const dx = e.clientX - startPos.current.x;
-                const dy = e.clientY - startPos.current.y;
-                if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
-                    movedRef.current = true;
-                }
-                if (movedRef.current) {
-                    setCrop({ x: startPos.current.cx + dx, y: startPos.current.cy + dy });
+                if (!pointersRef.current.has(e.pointerId)) return;
+                pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+                if (pointersRef.current.size === 2 && pinchStartRef.current) {
+                    const metrics = getPinchMetrics(pointersRef.current);
+                    const ratio = metrics.dist / pinchStartRef.current.dist;
+                    setScale(clampScale(pinchStartRef.current.startScale * ratio));
+                    setCrop({
+                        x: pinchStartRef.current.cx + (metrics.midX - pinchStartRef.current.midX),
+                        y: pinchStartRef.current.cy + (metrics.midY - pinchStartRef.current.midY)
+                    });
+                } else if (pointersRef.current.size === 1 && dragStartRef.current) {
+                    const dx = e.clientX - dragStartRef.current.x;
+                    const dy = e.clientY - dragStartRef.current.y;
+                    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+                        movedRef.current = true;
+                    }
+                    if (movedRef.current) {
+                        setCrop({ x: dragStartRef.current.cx + dx, y: dragStartRef.current.cy + dy });
+                    }
                 }
             };
 
             const handlePointerUp = (e) => {
-                if (!startPos.current) return;
                 try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
-                const wasDrag = movedRef.current;
-                startPos.current = null;
-                movedRef.current = false;
-                // 短按中間區域：像 Instagram 貼紙一樣輪換蒙版形狀
-                if (!wasDrag) {
-                    cycleShape();
+                pointersRef.current.delete(e.pointerId);
+
+                if (pointersRef.current.size === 1) {
+                    // 兩指放開一指後，平滑銜接單指拖曳
+                    const remaining = Array.from(pointersRef.current.values())[0];
+                    dragStartRef.current = { x: remaining.x, y: remaining.y, cx: crop.x, cy: crop.y };
+                    pinchStartRef.current = null;
+                } else if (pointersRef.current.size === 0) {
+                    const wasInteraction = movedRef.current || pinchedRef.current;
+                    dragStartRef.current = null;
+                    pinchStartRef.current = null;
+                    movedRef.current = false;
+                    pinchedRef.current = false;
+                    // 短按中間區域：像 Instagram 貼紙一樣輪換蒙版形狀
+                    if (!wasInteraction) {
+                        cycleShape();
+                    }
                 }
+            };
+
+            const handleWheel = (e) => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.1 : -0.1;
+                setScale(prev => clampScale(Number((prev + delta).toFixed(2))));
             };
 
             const handleConfirm = () => {
@@ -610,17 +675,17 @@
                     nextW = side;
                     nextH = side;
                 }
-                onSave(crop.x, crop.y, shape, nextW, nextH);
+                onSave(crop.x, crop.y, scale, shape, nextW, nextH);
             };
 
             return (
                 <div className="fixed inset-0 z-[250] bg-black/92 flex flex-col items-center justify-center backdrop-blur-md px-6">
                     <div className="flex flex-col items-center gap-2 mb-6 text-center">
                         <span className="px-4 py-1 rounded-full bg-purple-600/30 border border-purple-400/50 text-purple-200 text-xs font-black tracking-widest">
-                            目前形狀：{currentShapeObj.label}
+                            目前形狀：{currentShapeObj.label}（{Math.round(scale * 100)}%）
                         </span>
                         <div className="text-white/50 text-xs font-bold">
-                            點擊中間切換形狀・拖曳調整相片位置
+                            點擊中間換形狀・拖曳移動・兩指縮放照片
                         </div>
                     </div>
 
@@ -632,6 +697,7 @@
                         onPointerMove={handlePointerMove}
                         onPointerUp={handlePointerUp}
                         onPointerCancel={handlePointerUp}
+                        onWheel={handleWheel}
                     >
                         <div
                             className={`w-full h-full overflow-hidden bg-black/40 relative transition-all duration-300 ${shape !== 'heart' ? 'ring-4 ring-purple-400 ring-offset-4 ring-offset-black' : ''}`}
@@ -641,8 +707,8 @@
                                 src={sticker.url}
                                 alt="crop-target"
                                 draggable={false}
-                                className="w-full h-full object-cover origin-top-left pointer-events-none select-none"
-                                style={{ transform: `translate(${crop.x}px, ${crop.y}px)` }}
+                                className="w-full h-full object-cover origin-center pointer-events-none select-none"
+                                style={{ transform: `translate(${crop.x}px, ${crop.y}px) scale(${scale})` }}
                             />
                             {/* 九宮格輔助線 */}
                             <div className="absolute inset-0 bg-white/5 pointer-events-none grid grid-cols-3 grid-rows-3">
@@ -666,8 +732,8 @@
                         )}
                     </div>
 
-                    {/* 形狀輪換指示列 (也可直接點選) */}
-                    <div className="flex gap-2 mt-8">
+                    {/* 形狀輪換指示列 */}
+                    <div className="flex gap-2 mt-7">
                         {CROP_SHAPES.map(s => (
                             <button
                                 key={s.id}
@@ -678,6 +744,21 @@
                                 {s.label}
                             </button>
                         ))}
+                    </div>
+
+                    {/* 縮放微調拉桿 (輔助電腦版與精細調整) */}
+                    <div className="flex items-center gap-3 mt-4 w-56">
+                        <span className="text-[10px] text-white/40 font-bold">縮小</span>
+                        <input
+                            type="range"
+                            min="0.5"
+                            max="4"
+                            step="0.05"
+                            value={scale}
+                            onChange={(e) => setScale(parseFloat(e.target.value))}
+                            className="flex-1 accent-purple-500 h-1 bg-white/20 rounded-lg cursor-pointer"
+                        />
+                        <span className="text-[10px] text-white/40 font-bold">放大</span>
                     </div>
 
                     {/* 確認 / 取消按鈕 */}
@@ -888,10 +969,11 @@
                         {cropTargetId && (
                             <CropModeOverlay
                                 sticker={stickers.find(s => s.id === cropTargetId)}
-                                onSave={(cx, cy, nextShape, nextW, nextH) => {
+                                onSave={(cx, cy, nextScale, nextShape, nextW, nextH) => {
                                     handleUpdateSticker(cropTargetId, {
                                         cropX: cx,
                                         cropY: cy,
+                                        cropScale: nextScale,
                                         shape: nextShape,
                                         width: nextW,
                                         height: nextH
@@ -2418,7 +2500,7 @@
             }, []);
 
             return (
-                <div id="rafayel-app-frame" className="fixed inset-0 w-full h-[100dvh] bg-gradient-to-br from-[#240078] to-[#C4529E] flex justify-center items-stretch font-sans overflow-hidden text-slate-200 selection:bg-purple-500/30">
+                <div id="rafayel-app-frame" className="fixed inset-0 w-full bg-gradient-to-br from-[#240078] to-[#C4529E] flex justify-center items-stretch font-sans overflow-hidden text-slate-200 selection:bg-purple-500/30">
                     {/* 全域 SVG 愛心裁切蒙版定義 */}
                     <svg width="0" height="0" className="absolute pointer-events-none" aria-hidden="true">
                         <defs>
